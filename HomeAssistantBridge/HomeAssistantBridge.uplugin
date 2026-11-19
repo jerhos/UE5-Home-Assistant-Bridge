@@ -1,0 +1,16 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1",
+  "FriendlyName": "Home Assistant Bridge",
+  "Description": "Control Home Assistant entities from Blueprint and C++ via the REST API.",
+  "Category": "Networking",
+  "CanContainContent": false,
+  "Modules": [
+    {
+      "Name": "HomeAssistantBridge",
+      "Type": "Runtime",
+      "LoadingPhase": "Default"
+    }
+  ]
+}
