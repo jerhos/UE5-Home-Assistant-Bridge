@@ -3,7 +3,7 @@
 #include "Engine/DeveloperSettings.h"
 #include "HomeAssistantSettings.generated.h"
 
-UCLASS(Config=Game, DefaultConfig, meta=(DisplayName="Home Assistant"))
+UCLASS(Config=Game, meta=(DisplayName="Home Assistant"))
 class HOMEASSISTANTBRIDGE_API UHomeAssistantSettings : public UDeveloperSettings
 {
     GENERATED_BODY()
@@ -14,7 +14,7 @@ public:
     UPROPERTY(Config, EditAnywhere, Category="Connection")
     FString BaseUrl = TEXT("http://homeassistant.local:8123");
 
-    UPROPERTY(Config, EditAnywhere, Category="Connection")
+    UPROPERTY(Config, EditAnywhere, Category="Connection", meta=(PasswordField=true))
     FString AccessToken;
 
     // Default: HA demo fan

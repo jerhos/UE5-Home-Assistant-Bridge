@@ -8,12 +8,16 @@ public class HomeAssistantBridge : ModuleRules
 
         PublicDependencyModuleNames.AddRange(new[]
         {
-            "Core", "CoreUObject", "Engine", "DeveloperSettings"
+            "Core",
+            "CoreUObject",
+            "Engine",
+            "DeveloperSettings"
         });
 
         PrivateDependencyModuleNames.AddRange(new[]
         {
-            "HTTP", "Json"
+            "HTTP",
+            "Json"
         });
     }
 }
