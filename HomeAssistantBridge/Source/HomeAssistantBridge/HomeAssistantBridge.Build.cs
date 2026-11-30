@@ -17,7 +17,8 @@ public class HomeAssistantBridge : ModuleRules
         PrivateDependencyModuleNames.AddRange(new[]
         {
             "HTTP",
-            "Json"
+            "Json",
+            "WebSockets"
         });
     }
 }
