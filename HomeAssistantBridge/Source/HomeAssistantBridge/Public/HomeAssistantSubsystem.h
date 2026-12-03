@@ -19,13 +19,17 @@ enum class EHomeAssistantConnectionState : uint8
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FHAConnectionStateChanged,
     EHomeAssistantConnectionState, NewState);
 
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FHAFanChanged,
+    int32, Percent,
+    bool, bIsOn);
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FHAEntityStateChanged,
     const FString&, EntityId,
     const FString&, OldState,
     const FString&, NewState,
     const FString&, AttributesJson);
 
-UCLASS()
+UCLASS(BlueprintType)
 class HOMEASSISTANTBRIDGE_API UHomeAssistantSubsystem : public UGameInstanceSubsystem
 {
     GENERATED_BODY()
@@ -56,6 +60,16 @@ public:
     UPROPERTY(BlueprintAssignable, Category="HomeAssistant|WebSocket")
     FHAEntityStateChanged OnEntityStateChanged;
 
+    /** Fired when the configured fan entity changes (and once after connecting, with its initial state). */
+    UPROPERTY(BlueprintAssignable, Category="HomeAssistant|Fan")
+    FHAFanChanged OnFanChanged;
+
+    UFUNCTION(BlueprintPure, Category="HomeAssistant|Fan")
+    int32 GetFanPercentage() const { return FanPercentage; }
+
+    UFUNCTION(BlueprintPure, Category="HomeAssistant|Fan")
+    bool IsFanOn() const { return bFanOn; }
+
 private:
     using FWsResultCallback = TFunction<void(bool /*bSuccess*/, const TSharedPtr<FJsonObject>& /*Message*/)>;
 
@@ -76,6 +90,12 @@ private:
     void HandleClosed(int32 StatusCode, const FString& Reason, bool bWasClean);
     void HandleMessage(const FString& Message);
     void HandleStateChangedEvent(const TSharedPtr<FJsonObject>& Event);
+
+    void UpdateFanFromState(const TSharedPtr<FJsonObject>& StateObj);
+
+    int32 FanPercentage = 0;
+    bool bFanOn = false;
+    bool bFanStateKnown = false;
 
     static FString BuildWebSocketUrl(const FString& BaseUrl);
 

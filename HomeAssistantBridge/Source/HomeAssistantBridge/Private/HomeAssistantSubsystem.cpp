@@ -51,6 +51,39 @@ void UHomeAssistantSubsystem::SetFanPercentage(int32 Percent)
     CallService(TEXT("fan"), TEXT("set_percentage"), Body);
 }
 
+void UHomeAssistantSubsystem::UpdateFanFromState(const TSharedPtr<FJsonObject>& StateObj)
+{
+    if (!StateObj.IsValid())
+    {
+        return;
+    }
+
+    FString State;
+    StateObj->TryGetStringField(TEXT("state"), State);
+    const bool bOn = State == TEXT("on");
+
+    int32 Percent = 0;
+    const TSharedPtr<FJsonObject>* Attrs = nullptr;
+    if (bOn && StateObj->TryGetObjectField(TEXT("attributes"), Attrs))
+    {
+        double P = 0.0; // "percentage" can be null, which makes this return false
+        if ((*Attrs)->TryGetNumberField(TEXT("percentage"), P))
+        {
+            Percent = FMath::Clamp(FMath::RoundToInt(P), 0, 100);
+        }
+    }
+
+    if (bFanStateKnown && bOn == bFanOn && Percent == FanPercentage)
+    {
+        return;
+    }
+
+    bFanStateKnown = true;
+    bFanOn = bOn;
+    FanPercentage = Percent;
+    OnFanChanged.Broadcast(FanPercentage, bFanOn);
+}
+
 void UHomeAssistantSubsystem::Connect()
 {
     if (ConnectionState != EHomeAssistantConnectionState::Disconnected)
@@ -393,6 +426,34 @@ void UHomeAssistantSubsystem::HandleMessage(const FString& Message)
 
         TSharedRef<FJsonObject> Sub = MakeShared<FJsonObject>();
         Sub->SetStringField(TEXT("type"), TEXT("subscribe_events"));
+        TSharedRef<FJsonObject> GetStates = MakeShared<FJsonObject>();
+        GetStates->SetStringField(TEXT("type"), TEXT("get_states"));
+        SendCommand(GetStates, [this](bool bSuccess, const TSharedPtr<FJsonObject>& Message)
+        {
+            if (!bSuccess || !Message.IsValid())
+            {
+                return;
+                
+            }
+        
+            const FString FanId = GetDefault<UHomeAssistantSettings>()->FanEntityId;
+            const TArray<TSharedPtr<FJsonValue>>* States = nullptr;
+            if (!Message->TryGetArrayField(TEXT("result"), States))
+            {
+                return;
+            }
+        
+            for (const TSharedPtr<FJsonValue>& Value : *States)
+            {
+                const TSharedPtr<FJsonObject>* Obj = nullptr;
+                FString Id;
+                if (Value->TryGetObject(Obj) && (*Obj)->TryGetStringField(TEXT("entity_id"), Id) && Id == FanId)
+                {
+                    UpdateFanFromState(*Obj);
+                    break;
+                }
+            }
+        });
         Sub->SetStringField(TEXT("event_type"), TEXT("state_changed"));
         EventSubscriptionId = SendCommand(Sub, [](bool bSuccess, const TSharedPtr<FJsonObject>&)
         {
@@ -432,6 +493,7 @@ void UHomeAssistantSubsystem::HandleMessage(const FString& Message)
                 HandleStateChangedEvent(*Event);
             }
         }
+        UE_LOG(LogHomeAssistant, Log, TEXT("WS event id=%d (subscription id=%d)"), static_cast<int32>(IdNum), EventSubscriptionId);
     }
 }
 
@@ -445,6 +507,8 @@ void UHomeAssistantSubsystem::HandleStateChangedEvent(const TSharedPtr<FJsonObje
 
     FString EntityId;
     (*Data)->TryGetStringField(TEXT("entity_id"), EntityId);
+    UE_LOG(LogHomeAssistant, Log, TEXT("state_changed: %s (configured fan: %s)"),
+    *EntityId, *GetDefault<UHomeAssistantSettings>()->FanEntityId);
 
     FString OldState, NewState, AttributesJson;
 
@@ -463,6 +527,11 @@ void UHomeAssistantSubsystem::HandleStateChangedEvent(const TSharedPtr<FJsonObje
         if ((*NewObj)->TryGetObjectField(TEXT("attributes"), Attrs))
         {
             AttributesJson = JsonToString(Attrs->ToSharedRef());
+        }
+
+        if (EntityId == GetDefault<UHomeAssistantSettings>()->FanEntityId)
+        {
+            UpdateFanFromState(*NewObj);
         }
     }
 
