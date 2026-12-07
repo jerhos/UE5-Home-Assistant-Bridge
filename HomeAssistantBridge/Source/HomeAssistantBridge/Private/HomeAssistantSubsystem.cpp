@@ -7,6 +7,7 @@
 #include "IWebSocket.h"
 #include "Engine/GameInstance.h"
 #include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
 #include "Serialization/JsonWriter.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -25,11 +26,17 @@ namespace
     }
 }
 
+#pragma region Lifecycle
 void UHomeAssistantSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
 
-    if (GetDefault<UHomeAssistantSettings>()->bAutoConnect)
+    const UHomeAssistantSettings* Settings = GetDefault<UHomeAssistantSettings>();
+
+    // Keeps the legacy single-fan widget working without changes.
+    TrackFan(Settings->DefaultFanEntityId);
+
+    if (Settings->bAutoConnect)
     {
         Connect();
     }
@@ -40,20 +47,146 @@ void UHomeAssistantSubsystem::Deinitialize()
     Disconnect();
     Super::Deinitialize();
 }
+#pragma endregion Lifecycle
 
-void UHomeAssistantSubsystem::SetFanPercentage(int32 Percent)
+#pragma region Fans
+void UHomeAssistantSubsystem::TrackFan(const FString& EntityId)
 {
-    const UHomeAssistantSettings* Settings = GetDefault<UHomeAssistantSettings>();
+    if (EntityId.IsEmpty() || TrackedFans.Contains(EntityId))
+    {
+        return;
+    }
 
+    TrackedFans.Add(EntityId);
+
+    FHAFanState& State = FanStates.FindOrAdd(EntityId);
+    State.EntityId = EntityId;
+
+    if (IsWebSocketReady())
+    {
+        RequestInitialStates();
+    }
+}
+
+void UHomeAssistantSubsystem::UntrackFan(const FString& EntityId)
+{
+    TrackedFans.Remove(EntityId);
+    FanStates.Remove(EntityId);
+}
+
+void UHomeAssistantSubsystem::ClearTrackedFans()
+{
+    TrackedFans.Reset();
+    FanStates.Reset();
+}
+
+bool UHomeAssistantSubsystem::IsTracked(const FString& EntityId) const
+{
+    return TrackedFans.Contains(EntityId);
+}
+
+void UHomeAssistantSubsystem::SetFanPercentageById(const FString& EntityId, int32 Percent)
+{
     TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
-    Body->SetStringField(TEXT("entity_id"), Settings->FanEntityId);
+    Body->SetStringField(TEXT("entity_id"), EntityId);
     Body->SetNumberField(TEXT("percentage"), FMath::Clamp(Percent, 0, 100));
     CallService(TEXT("fan"), TEXT("set_percentage"), Body);
+}
+
+void UHomeAssistantSubsystem::TurnFanOn(const FString& EntityId)
+{
+    TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
+    Body->SetStringField(TEXT("entity_id"), EntityId);
+    CallService(TEXT("fan"), TEXT("turn_on"), Body);
+}
+
+void UHomeAssistantSubsystem::TurnFanOff(const FString& EntityId)
+{
+    TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
+    Body->SetStringField(TEXT("entity_id"), EntityId);
+    CallService(TEXT("fan"), TEXT("turn_off"), Body);
+}
+
+bool UHomeAssistantSubsystem::GetFanState(const FString& EntityId, FHAFanState& OutState) const
+{
+    if (const FHAFanState* Found = FanStates.Find(EntityId))
+    {
+        OutState = *Found;
+        return true;
+    }
+    OutState = FHAFanState();
+    return false;
+}
+
+int32 UHomeAssistantSubsystem::GetFanPercentageById(const FString& EntityId) const
+{
+    const FHAFanState* Found = FanStates.Find(EntityId);
+    return Found ? Found->Percent : 0;
+}
+
+bool UHomeAssistantSubsystem::IsFanOnById(const FString& EntityId) const
+{
+    const FHAFanState* Found = FanStates.Find(EntityId);
+    return Found ? Found->bIsOn : false;
+}
+
+// Legacy, default fan only
+void UHomeAssistantSubsystem::SetFanPercentage(int32 Percent)
+{
+    SetFanPercentageById(GetDefault<UHomeAssistantSettings>()->DefaultFanEntityId, Percent);
+}
+
+int32 UHomeAssistantSubsystem::GetFanPercentage() const
+{
+    return GetFanPercentageById(GetDefault<UHomeAssistantSettings>()->DefaultFanEntityId);
+}
+
+bool UHomeAssistantSubsystem::IsFanOn() const
+{
+    return IsFanOnById(GetDefault<UHomeAssistantSettings>()->DefaultFanEntityId);
+}
+
+void UHomeAssistantSubsystem::RequestInitialStates()
+{
+    TSharedRef<FJsonObject> GetStates = MakeShared<FJsonObject>();
+    GetStates->SetStringField(TEXT("type"), TEXT("get_states"));
+
+    SendCommand(GetStates, [this](bool bSuccess, const TSharedPtr<FJsonObject>& Message)
+    {
+        if (!bSuccess || !Message.IsValid())
+        {
+            return;
+        }
+
+        const TArray<TSharedPtr<FJsonValue>>* States = nullptr;
+        if (Message->TryGetArrayField(TEXT("result"), States))
+        {
+            ApplyInitialStates(*States);
+        }
+    });
+}
+
+void UHomeAssistantSubsystem::ApplyInitialStates(const TArray<TSharedPtr<FJsonValue>>& States)
+{
+    for (const TSharedPtr<FJsonValue>& Value : States)
+    {
+        const TSharedPtr<FJsonObject>* Obj = nullptr;
+        if (Value.IsValid() && Value->TryGetObject(Obj))
+        {
+            UpdateFanFromState(*Obj);
+        }
+    }
 }
 
 void UHomeAssistantSubsystem::UpdateFanFromState(const TSharedPtr<FJsonObject>& StateObj)
 {
     if (!StateObj.IsValid())
+    {
+        return;
+    }
+
+    FString EntityId;
+    if (!StateObj->TryGetStringField(TEXT("entity_id"), EntityId) || !IsTracked(EntityId))
     {
         return;
     }
@@ -73,17 +206,27 @@ void UHomeAssistantSubsystem::UpdateFanFromState(const TSharedPtr<FJsonObject>& 
         }
     }
 
-    if (bFanStateKnown && bOn == bFanOn && Percent == FanPercentage)
+    FHAFanState& Cached = FanStates.FindOrAdd(EntityId);
+    if (Cached.bKnown && Cached.bIsOn == bOn && Cached.Percent == Percent)
     {
         return;
     }
 
-    bFanStateKnown = true;
-    bFanOn = bOn;
-    FanPercentage = Percent;
-    OnFanChanged.Broadcast(FanPercentage, bFanOn);
-}
+    Cached.EntityId = EntityId;
+    Cached.bKnown = true;
+    Cached.bIsOn = bOn;
+    Cached.Percent = Percent;
 
+    OnFanStateChanged.Broadcast(EntityId, Percent, bOn);
+
+    if (EntityId == GetDefault<UHomeAssistantSettings>()->DefaultFanEntityId)
+    {
+        OnFanChanged.Broadcast(Percent, bOn);
+    }
+}
+#pragma endregion Fans
+
+#pragma region Connection
 void UHomeAssistantSubsystem::Connect()
 {
     if (ConnectionState != EHomeAssistantConnectionState::Disconnected)
@@ -138,6 +281,7 @@ void UHomeAssistantSubsystem::Disconnect()
     ClearPending(false);
     SetState(EHomeAssistantConnectionState::Disconnected);
 }
+#pragma endregion Connection
 
 #pragma region CallServices
 void UHomeAssistantSubsystem::CallService(const FString& Domain, const FString& Service, const TSharedRef<FJsonObject>& Body)
@@ -301,7 +445,7 @@ void UHomeAssistantSubsystem::DestroySocket()
         Socket->Close(1000, TEXT("Client disconnect"));
     }
 
-
+    // Release on the next tick so we never destroy the socket from inside one of its own callbacks.
     if (UGameInstance* GI = GetGameInstance())
     {
         GI->GetTimerManager().SetTimerForNextTick([Old = MoveTemp(Socket)]() mutable { Old.Reset(); });
@@ -426,39 +570,13 @@ void UHomeAssistantSubsystem::HandleMessage(const FString& Message)
 
         TSharedRef<FJsonObject> Sub = MakeShared<FJsonObject>();
         Sub->SetStringField(TEXT("type"), TEXT("subscribe_events"));
-        TSharedRef<FJsonObject> GetStates = MakeShared<FJsonObject>();
-        GetStates->SetStringField(TEXT("type"), TEXT("get_states"));
-        SendCommand(GetStates, [this](bool bSuccess, const TSharedPtr<FJsonObject>& Message)
-        {
-            if (!bSuccess || !Message.IsValid())
-            {
-                return;
-                
-            }
-        
-            const FString FanId = GetDefault<UHomeAssistantSettings>()->FanEntityId;
-            const TArray<TSharedPtr<FJsonValue>>* States = nullptr;
-            if (!Message->TryGetArrayField(TEXT("result"), States))
-            {
-                return;
-            }
-        
-            for (const TSharedPtr<FJsonValue>& Value : *States)
-            {
-                const TSharedPtr<FJsonObject>* Obj = nullptr;
-                FString Id;
-                if (Value->TryGetObject(Obj) && (*Obj)->TryGetStringField(TEXT("entity_id"), Id) && Id == FanId)
-                {
-                    UpdateFanFromState(*Obj);
-                    break;
-                }
-            }
-        });
         Sub->SetStringField(TEXT("event_type"), TEXT("state_changed"));
         EventSubscriptionId = SendCommand(Sub, [](bool bSuccess, const TSharedPtr<FJsonObject>&)
         {
             UE_LOG(LogHomeAssistant, Log, TEXT("Subscribed to state_changed: %s"), bSuccess ? TEXT("ok") : TEXT("failed"));
         });
+
+        RequestInitialStates();
     }
     else if (Type == TEXT("auth_invalid"))
     {
@@ -466,6 +584,7 @@ void UHomeAssistantSubsystem::HandleMessage(const FString& Message)
         Json->TryGetStringField(TEXT("message"), Msg);
         UE_LOG(LogHomeAssistant, Error, TEXT("WebSocket authentication failed: %s"), *Msg);
 
+        // Retrying with the same token is pointless
         bWantConnection = false;
     }
     else if (Type == TEXT("result"))
@@ -493,7 +612,6 @@ void UHomeAssistantSubsystem::HandleMessage(const FString& Message)
                 HandleStateChangedEvent(*Event);
             }
         }
-        UE_LOG(LogHomeAssistant, Log, TEXT("WS event id=%d (subscription id=%d)"), static_cast<int32>(IdNum), EventSubscriptionId);
     }
 }
 
@@ -507,8 +625,6 @@ void UHomeAssistantSubsystem::HandleStateChangedEvent(const TSharedPtr<FJsonObje
 
     FString EntityId;
     (*Data)->TryGetStringField(TEXT("entity_id"), EntityId);
-    UE_LOG(LogHomeAssistant, Log, TEXT("state_changed: %s (configured fan: %s)"),
-    *EntityId, *GetDefault<UHomeAssistantSettings>()->FanEntityId);
 
     FString OldState, NewState, AttributesJson;
 
@@ -529,11 +645,14 @@ void UHomeAssistantSubsystem::HandleStateChangedEvent(const TSharedPtr<FJsonObje
             AttributesJson = JsonToString(Attrs->ToSharedRef());
         }
 
-        if (EntityId == GetDefault<UHomeAssistantSettings>()->FanEntityId)
+        if (IsTracked(EntityId))
         {
             UpdateFanFromState(*NewObj);
         }
     }
+
+    UE_LOG(LogHomeAssistant, VeryVerbose, TEXT("state_changed: %s (tracked=%s)"),
+        *EntityId, IsTracked(EntityId) ? TEXT("yes") : TEXT("no"));
 
     OnEntityStateChanged.Broadcast(EntityId, OldState, NewState, AttributesJson);
 }

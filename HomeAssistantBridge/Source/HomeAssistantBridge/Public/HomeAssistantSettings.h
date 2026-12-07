@@ -1,6 +1,8 @@
+// HomeAssistantSettings.h
 #pragma once
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "HomeAssistantFanConfig.h"
 #include "HomeAssistantSettings.generated.h"
 
 UCLASS(Config=Game, meta=(DisplayName="Home Assistant"))
@@ -10,6 +12,9 @@ class HOMEASSISTANTBRIDGE_API UHomeAssistantSettings : public UDeveloperSettings
 
 public:
     UHomeAssistantSettings();
+
+    UPROPERTY(Config, EditAnywhere, Category="Fan Rig")
+    TArray<FHAFanConfig> Fans;
 
     UPROPERTY(Config, EditAnywhere, Category="Connection")
     FString BaseUrl = TEXT("http://homeassistant.local:8123");
@@ -29,7 +34,7 @@ public:
     UPROPERTY(Config, EditAnywhere, Category="WebSocket", meta=(ClampMin="0.5", EditCondition="bAutoReconnect"))
     float ReconnectDelaySeconds = 5.0f;
 
-    // Default: HA demo fan
+    // Legacy
     UPROPERTY(Config, EditAnywhere, Category="Fan")
-    FString FanEntityId = TEXT("fan.living_room_fan");
+    FString DefaultFanEntityId = TEXT("fan.living_room_fan");
 };

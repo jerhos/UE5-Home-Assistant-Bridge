@@ -5,6 +5,7 @@
 #include "HomeAssistantSubsystem.generated.h"
 
 class FJsonObject;
+class FJsonValue;
 class IWebSocket;
 
 UENUM(BlueprintType)
@@ -16,18 +17,35 @@ enum class EHomeAssistantConnectionState : uint8
     Ready
 };
 
+USTRUCT(BlueprintType)
+struct FHAFanState
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly) FString EntityId;
+    UPROPERTY(BlueprintReadOnly) bool    bIsOn   = false;
+    UPROPERTY(BlueprintReadOnly) int32   Percent = 0;
+    UPROPERTY(BlueprintReadOnly) bool    bKnown  = false;
+};
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FHAConnectionStateChanged,
     EHomeAssistantConnectionState, NewState);
-
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FHAFanChanged,
-    int32, Percent,
-    bool, bIsOn);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FHAEntityStateChanged,
     const FString&, EntityId,
     const FString&, OldState,
     const FString&, NewState,
     const FString&, AttributesJson);
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FHAFanStateChanged,
+    const FString&, EntityId,
+    int32, Percent,
+    bool, bIsOn);
+
+// Legacy - fires only for the default fan
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FHAFanChanged,
+    int32, Percent,
+    bool, bIsOn);
 
 UCLASS(BlueprintType)
 class HOMEASSISTANTBRIDGE_API UHomeAssistantSubsystem : public UGameInstanceSubsystem
@@ -39,9 +57,7 @@ public:
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
     virtual void Deinitialize() override;
 
-    UFUNCTION(BlueprintCallable, Category="HomeAssistant")
-    void SetFanPercentage(int32 Percent);
-
+    // Connection
     UFUNCTION(BlueprintCallable, Category="HomeAssistant|WebSocket")
     void Connect();
 
@@ -60,20 +76,57 @@ public:
     UPROPERTY(BlueprintAssignable, Category="HomeAssistant|WebSocket")
     FHAEntityStateChanged OnEntityStateChanged;
 
-    /** Fired when the configured fan entity changes (and once after connecting, with its initial state). */
+    // Entity tracking - which fans get cached and broadcast
+    UFUNCTION(BlueprintCallable, Category="HomeAssistant|Fan")
+    void TrackFan(const FString& EntityId);
+
+    UFUNCTION(BlueprintCallable, Category="HomeAssistant|Fan")
+    void UntrackFan(const FString& EntityId);
+
+    UFUNCTION(BlueprintCallable, Category="HomeAssistant|Fan")
+    void ClearTrackedFans();
+
+    // Commands by entity
+    UFUNCTION(BlueprintCallable, Category="HomeAssistant|Fan")
+    void SetFanPercentageById(const FString& EntityId, int32 Percent);
+
+    UFUNCTION(BlueprintCallable, Category="HomeAssistant|Fan")
+    void TurnFanOn(const FString& EntityId);
+
+    UFUNCTION(BlueprintCallable, Category="HomeAssistant|Fan")
+    void TurnFanOff(const FString& EntityId);
+
+    void CallService(const FString& Domain, const FString& Service, const TSharedRef<FJsonObject>& Body);
+
+    // Cached state
+    UFUNCTION(BlueprintPure, Category="HomeAssistant|Fan")
+    bool GetFanState(const FString& EntityId, FHAFanState& OutState) const;
+
+    UFUNCTION(BlueprintPure, Category="HomeAssistant|Fan")
+    int32 GetFanPercentageById(const FString& EntityId) const;
+
+    UFUNCTION(BlueprintPure, Category="HomeAssistant|Fan")
+    bool IsFanOnById(const FString& EntityId) const;
+
+    UPROPERTY(BlueprintAssignable, Category="HomeAssistant|Fan")
+    FHAFanStateChanged OnFanStateChanged;
+
+    // Legacy (default fan)
+    UFUNCTION(BlueprintCallable, Category="HomeAssistant|Fan")
+    void SetFanPercentage(int32 Percent);
+
+    UFUNCTION(BlueprintPure, Category="HomeAssistant|Fan")
+    int32 GetFanPercentage() const;
+
+    UFUNCTION(BlueprintPure, Category="HomeAssistant|Fan")
+    bool IsFanOn() const;
+
     UPROPERTY(BlueprintAssignable, Category="HomeAssistant|Fan")
     FHAFanChanged OnFanChanged;
-
-    UFUNCTION(BlueprintPure, Category="HomeAssistant|Fan")
-    int32 GetFanPercentage() const { return FanPercentage; }
-
-    UFUNCTION(BlueprintPure, Category="HomeAssistant|Fan")
-    bool IsFanOn() const { return bFanOn; }
 
 private:
     using FWsResultCallback = TFunction<void(bool /*bSuccess*/, const TSharedPtr<FJsonObject>& /*Message*/)>;
 
-    void CallService(const FString& Domain, const FString& Service, const TSharedRef<FJsonObject>& Body);
     void CallServiceHttp(const FString& Domain, const FString& Service, const TSharedRef<FJsonObject>& Body);
     void CallServiceWebSocket(const FString& Domain, const FString& Service, const TSharedRef<FJsonObject>& Body);
 
@@ -91,13 +144,16 @@ private:
     void HandleMessage(const FString& Message);
     void HandleStateChangedEvent(const TSharedPtr<FJsonObject>& Event);
 
+    // Fan state
+    void RequestInitialStates();
+    void ApplyInitialStates(const TArray<TSharedPtr<FJsonValue>>& States);
     void UpdateFanFromState(const TSharedPtr<FJsonObject>& StateObj);
-
-    int32 FanPercentage = 0;
-    bool bFanOn = false;
-    bool bFanStateKnown = false;
+    bool IsTracked(const FString& EntityId) const;
 
     static FString BuildWebSocketUrl(const FString& BaseUrl);
+
+    TSet<FString> TrackedFans;
+    TMap<FString, FHAFanState> FanStates;
 
     TSharedPtr<IWebSocket> Socket;
     EHomeAssistantConnectionState ConnectionState = EHomeAssistantConnectionState::Disconnected;
