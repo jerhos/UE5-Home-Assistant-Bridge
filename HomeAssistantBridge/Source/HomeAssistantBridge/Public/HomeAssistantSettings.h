@@ -34,6 +34,30 @@ public:
     UPROPERTY(Config, EditAnywhere, Category="WebSocket", meta=(ClampMin="0.5", EditCondition="bAutoReconnect"))
     float ReconnectDelaySeconds = 5.0f;
 
+    UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind", meta=(ClampMin="1", ClampMax="30"))
+    float WindUpdateRateHz = 10.f;
+    
+    // 1 = broad overlap between neighbouring fans. Higher = sharper directionality
+    UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind", meta=(ClampMin="0.5", ClampMax="16"))
+    float DirectionSharpness = 1.f;
+    
+    // Max change of fan intensity (0..1) per second
+    UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind", meta=(ClampMin="0.05"))
+    float RampUpPerSecond = 1.5f;
+    
+    UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind", meta=(ClampMin="0.05"))
+    float RampDownPerSecond = 0.7f;
+    
+    UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind", meta=(ClampMin="0", ClampMax="20"))
+    int32 DeadbandPercent = 3;
+    
+    UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind", meta=(ClampMin="0.5"))
+    float WindStaleTimeoutSeconds = 2.f;
+    
+    // Flip wind direction by 180 degrees. Useful for different weather plugins
+    UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind")
+    bool bWindDirectionIsFrom = false;
+
     // Legacy
     UPROPERTY(Config, EditAnywhere, Category="Fan")
     FString DefaultFanEntityId = TEXT("fan.living_room_fan");

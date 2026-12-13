@@ -53,6 +53,16 @@ public:
     UFUNCTION(BlueprintPure, Category="FanRig")
     int32 GetLastSentPercent(FName FanId) const;
 
+    // Pushes current wind to other blueprints
+    UFUNCTION(BlueprintCallable, Category="FanRig|Wind")
+    void SetWind(float WindYawDeg, float Intensity01, float RigYawDeg = 0.f);
+
+    UFUNCTION(BlueprintCallable, Category="FanRig|Wind")
+    void StopWindControl();
+
+    UFUNCTION(BlueprintPure, Category="FanRig|Wind")
+    float GetFanIntensity(FName FanId) const;
+
 private:
     // 0 -> 0 (off), otherwise Lerp(Min, Max) * Gain
     static int32 NormalizedToPercent(const FHAFanConfig& Cfg, float Intensity01);
@@ -68,4 +78,15 @@ private:
     TMap<FName, int32> LastSent;
     TMap<FName, FTimerHandle> PulseTimers;
     TSet<FString> TrackedEntities;
+
+    void WindTick();
+
+    TMap<FName, float> CurrentIntensity;
+    FTimerHandle WindTimer;
+    float WindYaw = 0.f;
+    float WindIntensity = 0.f;
+    float RigYaw = 0.f;
+    double LastWindTime = 0.0;
+    double LastWindTickTime = 0.0;
+    bool bWindActive = false;
 };
