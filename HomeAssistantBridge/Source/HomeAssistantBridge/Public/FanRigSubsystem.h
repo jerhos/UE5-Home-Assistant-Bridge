@@ -89,4 +89,8 @@ private:
     double LastWindTime = 0.0;
     double LastWindTickTime = 0.0;
     bool bWindActive = false;
+
+    float SmoothedRelYaw = 0.f;
+    bool bYawInitialized = false;
+    TMap<FName, double> LastSendTime;
 };

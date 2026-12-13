@@ -33,6 +33,10 @@ public:
 
     UPROPERTY(Config, EditAnywhere, Category="WebSocket", meta=(ClampMin="0.5", EditCondition="bAutoReconnect"))
     float ReconnectDelaySeconds = 5.0f;
+    
+    // Flip wind direction by 180 degrees. Useful for different weather plugins
+    UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind")
+    bool bWindDirectionIsFrom = false;
 
     UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind", meta=(ClampMin="1", ClampMax="30"))
     float WindUpdateRateHz = 10.f;
@@ -49,14 +53,16 @@ public:
     float RampDownPerSecond = 0.7f;
     
     UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind", meta=(ClampMin="0", ClampMax="20"))
-    int32 DeadbandPercent = 3;
+    int32 DeadbandPercent = 1;
     
     UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind", meta=(ClampMin="0.5"))
     float WindStaleTimeoutSeconds = 2.f;
-    
-    // Flip wind direction by 180 degrees. Useful for different weather plugins
-    UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind")
-    bool bWindDirectionIsFrom = false;
+
+    UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind", meta=(ClampMin="0"))
+    float MaxDirectionRateDegPerSecond = 180.f;   // 0 = unlimited
+
+    UPROPERTY(Config, EditAnywhere, Category="Fan Rig|Wind", meta=(ClampMin="0.05"))
+    float MinCommandIntervalSeconds = 0.25f;
 
     // Legacy
     UPROPERTY(Config, EditAnywhere, Category="Fan")

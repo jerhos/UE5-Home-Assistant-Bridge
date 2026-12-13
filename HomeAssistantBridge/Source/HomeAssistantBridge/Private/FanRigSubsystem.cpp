@@ -230,6 +230,8 @@ void UFanRigSubsystem::StopFan(FName FanId)
 void UFanRigSubsystem::StopAll()
 {
     bWindActive = false;
+    bYawInitialized = false;
+    LastSendTime.Reset();
     CurrentIntensity.Reset();
     for (const FHAFanConfig& Cfg : GetDefault<UHomeAssistantSettings>()->Fans)
     {
@@ -329,6 +331,11 @@ void UFanRigSubsystem::SetWind(float WindYawDeg, float Intensity01, float RigYaw
     WindIntensity = FMath::Clamp(Intensity01, 0.f, 1.f);
     RigYaw = RigYawDeg;
     LastWindTime = FPlatformTime::Seconds();
+
+    if (!bWindActive)
+    {
+        bYawInitialized = false;
+    }
     bWindActive = true;
 }
 
@@ -353,7 +360,7 @@ void UFanRigSubsystem::WindTick()
     UHomeAssistantSubsystem* HA = GetHA();
     if (!HA || !HA->IsWebSocketReady())
     {
-        return;   // Do not queue HTTP fallbacks at 10 Hz
+        return;
     }
 
     const UHomeAssistantSettings* S = GetDefault<UHomeAssistantSettings>();
@@ -368,10 +375,22 @@ void UFanRigSubsystem::WindTick()
     const float FromYaw = S->bWindDirectionIsFrom ? WindYaw : WindYaw + 180.f;
     const float RelYaw = FRotator::NormalizeAxis(FromYaw - RigYaw);
 
+    if (!bYawInitialized)
+    {
+        SmoothedRelYaw = RelYaw;
+        bYawInitialized = true;
+    }
+    else
+    {
+        const float Diff = FRotator::NormalizeAxis(RelYaw - SmoothedRelYaw);
+        const float MaxStep = S->MaxDirectionRateDegPerSecond * Dt;
+        const float Step = (S->MaxDirectionRateDegPerSecond > 0.f) ? FMath::Clamp(Diff, -MaxStep, MaxStep) : Diff;
+        SmoothedRelYaw = FRotator::NormalizeAxis(SmoothedRelYaw + Step);
+    }
+
     for (const FHAFanConfig& Cfg : S->Fans)
     {
-        // Mapper: cosine alignment between the wind's origin and the fan's position
-        const float Delta = FRotator::NormalizeAxis(RelYaw - Cfg.YawDeg);
+        const float Delta = FRotator::NormalizeAxis(SmoothedRelYaw - Cfg.YawDeg);
         const float C = FMath::Cos(FMath::DegreesToRadians(Delta));
         const float Alignment = C > 0.f ? FMath::Pow(C, S->DirectionSharpness) : 0.f;
         const float Target = Intensity * Alignment;
@@ -381,19 +400,20 @@ void UFanRigSubsystem::WindTick()
         const float Rate = Target > Current ? S->RampUpPerSecond : S->RampDownPerSecond;
         Current = FMath::FInterpConstantTo(Current, Target, Dt, Rate);
 
-        // Quantize, then dedupe and apply the deadband
         const int32 Percent = NormalizedToPercent(Cfg, Current);
         const int32* Last = LastSent.Find(Cfg.Id);
-        const int32 Prev = Last ? *Last : -1;   // -1 = unknown, always send once
+        const int32 Prev = Last ? *Last : -1;
 
-        const bool bChanged  = Percent != Prev;
-        const bool bOffEdge  = (Percent == 0) != (Prev <= 0);
-        const bool bSettled  = FMath::IsNearlyEqual(Current, Target, 0.01f);
-        const bool bBigStep  = FMath::Abs(Percent - Prev) >= S->DeadbandPercent;
+        const bool bChanged = Percent != Prev;
+        const bool bOffEdge = (Percent == 0) != (Prev <= 0);
+        const bool bSettled = FMath::IsNearlyEqual(Current, Target, 0.01f);
+        const bool bBigStep = FMath::Abs(Percent - Prev) >= S->DeadbandPercent;
+        const bool bRateOk  = bOffEdge || (Now - LastSendTime.FindRef(Cfg.Id)) >= S->MinCommandIntervalSeconds;
 
-        if (bChanged && (Prev < 0 || bOffEdge || bSettled || bBigStep))
+        if (bChanged && bRateOk && (Prev < 0 || bOffEdge || bSettled || bBigStep))
         {
             SendPercent(Cfg, Percent);
+            LastSendTime.Add(Cfg.Id, Now);
         }
     }
 }
