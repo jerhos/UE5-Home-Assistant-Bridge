@@ -5,7 +5,7 @@
 #include "HomeAssistantFanConfig.h"
 #include "HomeAssistantSettings.generated.h"
 
-UCLASS(Config=Game, meta=(DisplayName="Home Assistant"))
+UCLASS(Config=Game, DefaultConfig, meta=(DisplayName="Home Assistant"))
 class HOMEASSISTANTBRIDGE_API UHomeAssistantSettings : public UDeveloperSettings
 {
     GENERATED_BODY()
@@ -13,7 +13,7 @@ class HOMEASSISTANTBRIDGE_API UHomeAssistantSettings : public UDeveloperSettings
 public:
     UHomeAssistantSettings();
 
-    UPROPERTY(Config, EditAnywhere, Category="Fan Rig")
+    UPROPERTY(Config, EditAnywhere, Category="Fan Rig", meta=(TitleProperty="Id"))
     TArray<FHAFanConfig> Fans;
 
     UPROPERTY(Config, EditAnywhere, Category="Connection")
