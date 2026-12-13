@@ -34,11 +34,22 @@ void UFanRigSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
     Super::OnWorldBeginPlay(InWorld);
     ReloadConfig();
+
+    if (UWorld* World = GetWorld())
+    {
+        LastWindTickTime = FPlatformTime::Seconds();
+        World->GetTimerManager().SetTimer(WindTimer, this, &UFanRigSubsystem::WindTick, 1.f / GetDefault<UHomeAssistantSettings>()->WindUpdateRateHz, true);
+    }
+
 }
 
 void UFanRigSubsystem::Deinitialize()
 {
     // Shut all fans off, otherwise they'll keep spinning
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(WindTimer);
+    }
     StopAll();
 
     if (UWorld* World = GetWorld())
@@ -168,6 +179,7 @@ void UFanRigSubsystem::ValidateConfig() const
 #pragma region Control
 void UFanRigSubsystem::SetFanRaw(FName FanId, int32 Percent)
 {
+    bWindActive = false;
     const FHAFanConfig* Cfg = FindConfig(FanId);
     if (!Cfg)
     {
@@ -181,6 +193,7 @@ void UFanRigSubsystem::SetFanRaw(FName FanId, int32 Percent)
 
 void UFanRigSubsystem::SetFanNormalized(FName FanId, float Intensity01)
 {
+    bWindActive = false;
     const FHAFanConfig* Cfg = FindConfig(FanId);
     if (!Cfg)
     {
@@ -194,6 +207,7 @@ void UFanRigSubsystem::SetFanNormalized(FName FanId, float Intensity01)
 
 void UFanRigSubsystem::SetAllNormalized(float Intensity01)
 {
+    bWindActive = false;
     for (const FHAFanConfig& Cfg : GetDefault<UHomeAssistantSettings>()->Fans)
     {
         CancelPulse(Cfg.Id);
@@ -215,6 +229,8 @@ void UFanRigSubsystem::StopFan(FName FanId)
 
 void UFanRigSubsystem::StopAll()
 {
+    bWindActive = false;
+    CurrentIntensity.Reset();
     for (const FHAFanConfig& Cfg : GetDefault<UHomeAssistantSettings>()->Fans)
     {
         CancelPulse(Cfg.Id);
@@ -224,6 +240,7 @@ void UFanRigSubsystem::StopAll()
 
 void UFanRigSubsystem::PulseFan(FName FanId, float Intensity01, float DurationSeconds)
 {
+    bWindActive = false;
     const FHAFanConfig* Cfg = FindConfig(FanId);
     UWorld* World = GetWorld();
     if (!Cfg || !World)
@@ -304,3 +321,81 @@ void UFanRigSubsystem::SendPercent(const FHAFanConfig& Cfg, int32 Percent)
     LastSent.Add(Cfg.Id, Percent);
 }
 #pragma endregion Dispatch
+
+#pragma region Windsystem
+void UFanRigSubsystem::SetWind(float WindYawDeg, float Intensity01, float RigYawDeg)
+{
+    WindYaw = WindYawDeg;
+    WindIntensity = FMath::Clamp(Intensity01, 0.f, 1.f);
+    RigYaw = RigYawDeg;
+    LastWindTime = FPlatformTime::Seconds();
+    bWindActive = true;
+}
+
+void UFanRigSubsystem::StopWindControl()
+{
+    StopAll();   // StopAll also clears bWindActive, see below
+}
+
+float UFanRigSubsystem::GetFanIntensity(FName FanId) const
+{
+    const float* Found = CurrentIntensity.Find(FanId);
+    return Found ? *Found : 0.f;
+}
+
+void UFanRigSubsystem::WindTick()
+{
+    if (!bWindActive)
+    {
+        return;
+    }
+
+    UHomeAssistantSubsystem* HA = GetHA();
+    if (!HA || !HA->IsWebSocketReady())
+    {
+        return;   // Do not queue HTTP fallbacks at 10 Hz
+    }
+
+    const UHomeAssistantSettings* S = GetDefault<UHomeAssistantSettings>();
+    const double Now = FPlatformTime::Seconds();
+    const float Dt = FMath::Clamp(static_cast<float>(Now - LastWindTickTime), 0.f, 0.5f);
+    LastWindTickTime = Now;
+
+    const bool bStale = (Now - LastWindTime) > S->WindStaleTimeoutSeconds;
+    const float Intensity = bStale ? 0.f : WindIntensity;
+
+    // Direction the wind comes FROM, relative to the user's front (0 = front, 90 = right).
+    // UE yaw grows clockwise seen from above, which matches the fan layout.
+    const float FromYaw = S->bWindDirectionIsFrom ? WindYaw : WindYaw + 180.f;
+    const float RelYaw = FRotator::NormalizeAxis(FromYaw - RigYaw);
+
+    for (const FHAFanConfig& Cfg : S->Fans)
+    {
+        // Mapper: cosine alignment between the wind's origin and the fan's position.
+        const float Delta = FRotator::NormalizeAxis(RelYaw - Cfg.YawDeg);
+        const float C = FMath::Cos(FMath::DegreesToRadians(Delta));
+        const float Alignment = C > 0.f ? FMath::Pow(C, S->DirectionSharpness) : 0.f;
+        const float Target = Intensity * Alignment;
+
+        // Ramp (fans have inertia, UDW gusts are noisy)
+        float& Current = CurrentIntensity.FindOrAdd(Cfg.Id);
+        const float Rate = Target > Current ? S->RampUpPerSecond : S->RampDownPerSecond;
+        Current = FMath::FInterpConstantTo(Current, Target, Dt, Rate);
+
+        // Quantize, then dedupe and apply the deadband
+        const int32 Percent = NormalizedToPercent(Cfg, Current);
+        const int32* Last = LastSent.Find(Cfg.Id);
+        const int32 Prev = Last ? *Last : -1;   // -1 = unknown, always send once
+
+        const bool bChanged  = Percent != Prev;
+        const bool bOffEdge  = (Percent == 0) != (Prev <= 0);
+        const bool bSettled  = FMath::IsNearlyEqual(Current, Target, 0.01f);
+        const bool bBigStep  = FMath::Abs(Percent - Prev) >= S->DeadbandPercent;
+
+        if (bChanged && (Prev < 0 || bOffEdge || bSettled || bBigStep))
+        {
+            SendPercent(Cfg, Percent);
+        }
+    }
+}
+#pragma endregion Windsystem
