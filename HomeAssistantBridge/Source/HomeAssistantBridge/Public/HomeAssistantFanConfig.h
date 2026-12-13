@@ -23,9 +23,11 @@ struct HOMEASSISTANTBRIDGE_API FHAFanConfig
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="100"))
     float MinPercent = 20.f;
 
+    // Highest percentage at which the fan change is actually felt
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="100"))
     float MaxPercent = 100.f;
 
+    // The fans step size in percent
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="1", ClampMax="100"))
     float PercentStep = 1.f;
 
