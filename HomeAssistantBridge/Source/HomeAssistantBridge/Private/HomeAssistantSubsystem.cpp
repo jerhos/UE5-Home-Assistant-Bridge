@@ -1,6 +1,7 @@
 #include "HomeAssistantSubsystem.h"
 #include "HomeAssistantSettings.h"
 #include "HttpModule.h"
+#include "HttpManager.h"
 #include "Interfaces/IHttpRequest.h"
 #include "Interfaces/IHttpResponse.h"
 #include "WebSocketsModule.h"
@@ -44,8 +45,57 @@ void UHomeAssistantSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void UHomeAssistantSubsystem::Deinitialize()
 {
+    TurnOffConfiguredFansBlocking();
     Disconnect();
     Super::Deinitialize();
+}
+
+// Last-resort shutdown: HTTP call to all fans, independent of the socket
+void UHomeAssistantSubsystem::TurnOffConfiguredFansBlocking()
+{
+    const UHomeAssistantSettings* Settings = GetDefault<UHomeAssistantSettings>();
+    UE_LOG(LogHomeAssistant, Log, TEXT("Shutdown hook: enabled=%s, configured fans=%d"),
+        Settings->bTurnOffFansOnShutdown ? TEXT("yes") : TEXT("no"), Settings->Fans.Num());
+
+    if (!Settings->bTurnOffFansOnShutdown)
+    {
+        return;
+    }
+
+    TArray<TSharedPtr<FJsonValue>> EntityIds;
+    for (const FHAFanConfig& Cfg : Settings->Fans)
+    {
+        if (!Cfg.EntityId.IsEmpty())
+        {
+            EntityIds.Add(MakeShared<FJsonValueString>(Cfg.EntityId));
+        }
+    }
+    if (EntityIds.IsEmpty())
+    {
+        UE_LOG(LogHomeAssistant, Warning, TEXT("Shutdown: no fan entities configured, nothing to turn off."));
+        return;
+    }
+
+    TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
+    Body->SetArrayField(TEXT("entity_id"), EntityIds);
+
+    TSharedPtr<IHttpRequest, ESPMode::ThreadSafe> Request = CallServiceHttp(TEXT("fan"), TEXT("turn_off"), Body);
+    if (!Request.IsValid())
+    {
+        UE_LOG(LogHomeAssistant, Warning, TEXT("Shutdown: request could not be created (URL or token missing?)."));
+        return;
+    }
+
+    // Pump the HTTP manager ourselves until the request finishes, at most 2 seconds.
+    const double Deadline = FPlatformTime::Seconds() + 2.0;
+    while (Request->GetStatus() == EHttpRequestStatus::Processing && FPlatformTime::Seconds() < Deadline)
+    {
+        FHttpModule::Get().GetHttpManager().Tick(0.f);
+        FPlatformProcess::Sleep(0.01f);
+    }
+
+    UE_LOG(LogHomeAssistant, Log, TEXT("Shutdown request finished, status=%s"),
+        EHttpRequestStatus::ToString(Request->GetStatus()));
 }
 #pragma endregion Lifecycle
 
@@ -340,7 +390,7 @@ void UHomeAssistantSubsystem::CallServiceWebSocket(const FString& Domain, const 
     UE_LOG(LogHomeAssistant, Log, TEXT("Sending WS command (id=%d): %s"), Id, *CommandString);
 }
 
-void UHomeAssistantSubsystem::CallServiceHttp(const FString& Domain, const FString& Service, const TSharedRef<FJsonObject>& Body)
+TSharedPtr<IHttpRequest, ESPMode::ThreadSafe>  UHomeAssistantSubsystem::CallServiceHttp(const FString& Domain, const FString& Service, const TSharedRef<FJsonObject>& Body)
 {
     const UHomeAssistantSettings* Settings = GetDefault<UHomeAssistantSettings>();
 
@@ -354,7 +404,7 @@ void UHomeAssistantSubsystem::CallServiceHttp(const FString& Domain, const FStri
     if (BaseUrl.IsEmpty() || Settings->AccessToken.IsEmpty())
     {
         UE_LOG(LogHomeAssistant, Warning, TEXT("Base URL or access token is not configured (Project Settings > Plugins > Home Assistant)."));
-        return;
+        return nullptr;
     }
 
     FString BodyString;
@@ -362,7 +412,7 @@ void UHomeAssistantSubsystem::CallServiceHttp(const FString& Domain, const FStri
     if (!FJsonSerializer::Serialize(Body, Writer))
     {
         UE_LOG(LogHomeAssistant, Error, TEXT("Failed to serialize request body."));
-        return;
+        return nullptr;
     }
 
     const FString Url = FString::Printf(TEXT("%s/api/services/%s/%s"), *BaseUrl, *Domain, *Service);
@@ -385,6 +435,7 @@ void UHomeAssistantSubsystem::CallServiceHttp(const FString& Domain, const FStri
 
     UE_LOG(LogHomeAssistant, Log, TEXT("Sending request: POST %s, body=%s"), *Url, *BodyString);
     Request->ProcessRequest();
+    return Request;
 }
 #pragma endregion CallServices
 

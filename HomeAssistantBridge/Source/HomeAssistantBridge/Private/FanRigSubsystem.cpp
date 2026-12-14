@@ -45,21 +45,24 @@ void UFanRigSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 void UFanRigSubsystem::Deinitialize()
 {
-    // Shut all fans off, otherwise they'll keep spinning
+    UE_LOG(LogFanRig, Log, TEXT("Deinitialize: HA subsystem %s, fans configured: %d"), GetHA() ? TEXT("available") : TEXT("gone"), GetDefault<UHomeAssistantSettings>()->Fans.Num());
+    
     if (UWorld* World = GetWorld())
     {
         World->GetTimerManager().ClearTimer(WindTimer);
-    }
-    StopAll();
 
-    if (UWorld* World = GetWorld())
-    {
         for (auto& Pair : PulseTimers)
         {
             World->GetTimerManager().ClearTimer(Pair.Value);
         }
     }
     PulseTimers.Reset();
+    bWindActive = false;
+
+    if (GetDefault<UHomeAssistantSettings>()->bTurnOffFansOnShutdown)
+    {
+        StopAll();
+    }
 
     Super::Deinitialize();
 }

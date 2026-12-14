@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "TimerManager.h"
+#include "Interfaces/IHttpRequest.h"
 #include "HomeAssistantSubsystem.generated.h"
 
 class FJsonObject;
@@ -127,7 +128,7 @@ public:
 private:
     using FWsResultCallback = TFunction<void(bool /*bSuccess*/, const TSharedPtr<FJsonObject>& /*Message*/)>;
 
-    void CallServiceHttp(const FString& Domain, const FString& Service, const TSharedRef<FJsonObject>& Body);
+    //void CallServiceHttp(const FString& Domain, const FString& Service, const TSharedRef<FJsonObject>& Body);
     void CallServiceWebSocket(const FString& Domain, const FString& Service, const TSharedRef<FJsonObject>& Body);
 
     // WebSocket
@@ -149,6 +150,9 @@ private:
     void ApplyInitialStates(const TArray<TSharedPtr<FJsonValue>>& States);
     void UpdateFanFromState(const TSharedPtr<FJsonObject>& StateObj);
     bool IsTracked(const FString& EntityId) const;
+
+    void TurnOffConfiguredFansBlocking();
+    TSharedPtr<IHttpRequest, ESPMode::ThreadSafe> CallServiceHttp(const FString& Domain, const FString& Service, const TSharedRef<FJsonObject>& Body);
 
     static FString BuildWebSocketUrl(const FString& BaseUrl);
 
